@@ -21,6 +21,7 @@ button:hover{background:#262b38}
 button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
 button.on{background:var(--acc);color:#1a1405}
 button.primary{background:var(--r);color:#1d0d05;font-weight:600}
+button:disabled{opacity:.45;cursor:default}
 svg{width:20px;height:20px;fill:currentColor;flex:none}
 #songBtn{max-width:30%;justify-content:flex-start;font-weight:600}
 #songBtn span{overflow:hidden;text-overflow:ellipsis}
@@ -140,16 +141,17 @@ kbd{font:12px/1 monospace;background:#12151d;border:1px solid var(--line);border
 
     <h3>Nối đàn thật</h3>
     <div class="status" id="policy"></div>
-    <div class="btns"><button class="primary" id="bleBtn">Kết nối Bluetooth MIDI</button><button id="bleOff" hidden>Ngắt Bluetooth</button></div>
+    <div class="btns"><button class="primary" id="bleBtn">Kết nối Bluetooth MIDI</button><button id="bleAll">Tìm mọi thiết bị</button><button id="bleOff" hidden>Ngắt Bluetooth</button><button id="testOut" disabled>Thử đàn</button></div>
     <div class="status" id="bleStatus">Chưa kết nối Bluetooth.</div>
     <div class="btns"><button id="midiBtn">Dùng cổng MIDI (cáp USB/OTG)</button></div>
     <div class="row" id="midiOutRow" hidden><label for="midiOut">Gửi nốt ra</label><select id="midiOut"></select></div>
     <div class="status" id="midiStatus">Chưa mở cổng MIDI.</div>
     <div class="row"><label for="sendOut">Gửi nốt ra đàn để đàn tự chơi</label><input type="checkbox" id="sendOut"></div>
     <div class="row"><label for="latency">Bù độ trễ của đàn: <b id="latVal">0 ms</b></label><input type="range" id="latency" min="0" max="1000" step="10" class="wide"></div>
+    <div class="row"><label for="outMinVel">Lực bấm nhỏ nhất gửi ra đàn: <b id="mvVal">25</b></label><input type="range" id="outMinVel" min="1" max="80" step="1" class="wide"></div>
     <div class="row"><label for="echoSound">Máy này phát tiếng khi anh bấm đàn thật</label><input type="checkbox" id="echoSound"></div>
     <div class="btns"><button id="panic">Tắt hết nốt đang kêu trên đàn</button></div>
-    <p class="note">Đàn tự chơi gửi nốt nào là do ô "Máy chơi tay còn lại" ở trên quyết định: bật chế độ chờ và chọn Tay phải thì đàn tự chơi tay trái, anh tập tay phải. Nếu đàn chơi chậm hơn hình, tăng "Bù độ trễ" đến khi khớp.</p>
+    <p class="note">Đàn tự chơi gửi nốt nào là do ô "Máy chơi tay còn lại" ở trên quyết định: bật chế độ chờ và chọn Tay phải thì đàn tự chơi tay trái, anh tập tay phải. Nếu đàn chơi chậm hơn hình, tăng "Bù độ trễ" đến khi khớp. Nếu đàn bỏ sót nốt nhẹ, tăng "Lực bấm nhỏ nhất". Danh sách Bluetooth không có bộ chuyển đổi thì bấm "Tìm mọi thiết bị".</p>
 
     <h3>Phím tắt trên máy tính</h3>
     <p class="note"><kbd>Cách</kbd> phát/dừng · <kbd>←</kbd> <kbd>→</kbd> tua 5 giây · <kbd>A</kbd>…<kbd>K</kbd> là các phím trắng từ C4, <kbd>W E T Y U</kbd> là phím đen · <kbd>Z</kbd> <kbd>X</kbd> đổi quãng tám. Trên màn hình: kéo lên xuống ở vùng nốt rơi để tua, chạm một lần để phát/dừng.</p>
@@ -393,7 +395,7 @@ kbd{font:12px/1 monospace;background:#12151d;border:1px solid var(--line);border
   const DEF = {
     practice: "both", playOther: true, playPracticed: true, handMode: "auto", split: 60,
     range: "auto", names: "off", zoom: 1, vol: 0.8, internal: true, sendOut: true,
-    latency: 0, echoSound: false, speed: 1, wait: false, last: 0
+    latency: 0, echoSound: false, outMinVel: 25, speed: 1, wait: false, last: 0
   };
   let set = Object.assign({}, DEF);
   try { Object.assign(set, JSON.parse(localStorage.getItem("phimroi.v1") || "{}")); } catch (e) { /* không có bộ nhớ */ }
@@ -509,7 +511,7 @@ kbd{font:12px/1 monospace;background:#12151d;border:1px solid var(--line);border
     if (c > 0) sendRaw([0x80, m, 0]);
     outCount.set(m, c + 1);
     echo.set(m, performance.now());
-    sendRaw([0x90, m, Math.max(1, Math.min(127, Math.round(vel * 127)))]);
+    sendRaw([0x90, m, Math.max(set.outMinVel || 1, Math.min(127, Math.round(vel * 127)))]);
   }
   function outOff(m) {
     const c = outCount.get(m) || 0;
@@ -527,39 +529,67 @@ kbd{font:12px/1 monospace;background:#12151d;border:1px solid var(--line);border
   const BLE_CHR = "7772e5db-3868-4112-a1a9-f2669d106bf3";
   const ble = {
     dev: null, chr: null, q: [], busy: false,
-    async connect() {
+    manualOff: false,
+    async connect(all) {
       const st = $("bleStatus");
       if (!navigator.bluetooth) {
         st.textContent = "Trình duyệt này không có Bluetooth cho trang web. Dùng Chrome trên Android hoặc máy tính, và mở app trực tiếp (không qua khung bị chặn).";
         st.className = "status err"; return;
       }
+      let dev;
       try {
         st.textContent = "Đang tìm bộ chuyển đổi… chọn tên thiết bị trong danh sách hiện ra."; st.className = "status";
-        const dev = await navigator.bluetooth.requestDevice({ filters: [{ services: [BLE_SVC] }] });
-        st.textContent = "Đang kết nối " + (dev.name || "thiết bị") + "…";
-        dev.addEventListener("gattserverdisconnected", () => {
-          ble.chr = null; outs.ble = null; updateOutUI();
-          st.textContent = "Đã mất kết nối Bluetooth với " + (dev.name || "thiết bị") + "."; st.className = "status err";
-        });
+        dev = await navigator.bluetooth.requestDevice(all
+          ? { acceptAllDevices: true, optionalServices: [BLE_SVC] }
+          : { filters: [{ services: [BLE_SVC] }], optionalServices: [BLE_SVC] });
+      } catch (e) {
+        if (e && e.name === "NotFoundError") { st.textContent = "Chưa chọn thiết bị nào. Nếu danh sách không có bộ chuyển đổi, bấm \"Tìm mọi thiết bị\"."; st.className = "status"; return; }
+        if (e && (e.name === "SecurityError" || e.name === "NotAllowedError")) {
+          st.textContent = "Trình duyệt chặn Bluetooth ở đây (" + e.message + "). Kiểm tra đã bật Bluetooth, quyền Thiết bị lân cận hoặc Vị trí cho Chrome.";
+        } else st.textContent = "Không mở được danh sách Bluetooth: " + (e && e.message ? e.message : e);
+        st.className = "status err"; return;
+      }
+      ble.manualOff = false;
+      if (!dev._phimroi) {
+        dev._phimroi = true;
+        dev.addEventListener("gattserverdisconnected", () => ble.lost(dev));
+      }
+      await ble.attach(dev, 0);
+    },
+    async attach(dev, tries) {
+      const st = $("bleStatus");
+      const name = dev.name || "thiết bị";
+      try {
+        st.textContent = "Đang kết nối " + name + "…"; st.className = "status";
         const server = await dev.gatt.connect();
-        const svc = await server.getPrimaryService(BLE_SVC);
+        let svc;
+        try { svc = await server.getPrimaryService(BLE_SVC); } catch (e) {
+          dev.gatt.disconnect();
+          st.textContent = name + " không phải thiết bị Bluetooth MIDI. Chọn lại đúng bộ chuyển đổi."; st.className = "status err"; return;
+        }
         const chr = await svc.getCharacteristic(BLE_CHR);
         chr.addEventListener("characteristicvaluechanged", (e) => ble.parse(new Uint8Array(e.target.value.buffer)));
         try { await chr.startNotifications(); } catch (e) { /* có thiết bị chỉ nhận */ }
         ble.dev = dev; ble.chr = chr; outs.ble = true;
         if (set.internal && set.sendOut) { set.internal = false; $("internal").checked = false; save(); }
-        st.textContent = "Đã nối " + (dev.name || "thiết bị") + ". Nốt anh bấm trên đàn sẽ hiện ở bàn phím; nốt của máy được gửi ra đàn."; st.className = "status ok";
+        st.textContent = "Đã nối " + name + ". Bấm \"Thử đàn\" để nghe đàn chơi 4 nốt."; st.className = "status ok";
         updateOutUI();
-        toast("Đã nối Bluetooth MIDI");
+        toast(tries ? "Đã nối lại " + name : "Đã nối Bluetooth MIDI");
       } catch (e) {
-        if (e && e.name === "NotFoundError") { st.textContent = "Chưa chọn thiết bị nào."; st.className = "status"; return; }
-        if (e && (e.name === "SecurityError" || e.name === "NotAllowedError")) {
-          st.textContent = "Trình duyệt chặn Bluetooth ở đây (" + e.message + "). Kiểm tra đã bật Bluetooth, quyền Thiết bị lân cận hoặc Vị trí cho Chrome.";
-        } else st.textContent = "Không kết nối được: " + (e && e.message ? e.message : e);
+        if (tries < 3 && !ble.manualOff) { setTimeout(() => ble.attach(dev, tries + 1), 2000); st.textContent = "Chưa nối được " + name + ", đang thử lại…"; return; }
+        st.textContent = "Không kết nối được " + name + ": " + (e && e.message ? e.message : e) + ". Kiểm tra bộ chuyển đổi đã có điện và đèn đang nháy.";
         st.className = "status err";
       }
     },
-    disconnect() { if (ble.dev && ble.dev.gatt.connected) ble.dev.gatt.disconnect(); ble.chr = null; outs.ble = null; updateOutUI(); },
+    lost(dev) {
+      ble.chr = null; outs.ble = null; S.outPend = []; outCount.clear(); updateOutUI();
+      const st = $("bleStatus");
+      if (ble.manualOff) { st.textContent = "Đã ngắt Bluetooth."; st.className = "status"; return; }
+      st.textContent = "Mất kết nối với " + (dev.name || "thiết bị") + ", đang nối lại…"; st.className = "status err";
+      toast("Mất kết nối đàn, đang nối lại");
+      setTimeout(() => { if (!ble.manualOff && !outs.ble) ble.attach(dev, 1); }, 1000);
+    },
+    disconnect() { ble.manualOff = true; outAllOff(); if (ble.dev && ble.dev.gatt.connected) ble.dev.gatt.disconnect(); ble.chr = null; outs.ble = null; updateOutUI(); },
     queue(bytes) { ble.q.push(bytes); if (!ble.busy) ble.flush(); },
     async flush() {
       if (!ble.chr) { ble.q = []; return; }
@@ -721,11 +751,13 @@ kbd{font:12px/1 monospace;background:#12151d;border:1px solid var(--line);border
     S.outIdx = S.sched;
     centerMsg(null);
     setPlayIcon();
+    keepAwake(true);
   }
   function pause() {
     S.playing = false; S.waiting = false;
     stopAllVoices(); outAllOff();
     setPlayIcon();
+    keepAwake(false);
   }
   function seek(t) {
     if (!S.song) return;
@@ -1017,6 +1049,7 @@ kbd{font:12px/1 monospace;background:#12151d;border:1px solid var(--line);border
       }
       if (!s && !S.playing && tracks) s = "";
     }
+    if (outs.ble || outs.midi) s = (s ? s + "<br>" : "") + "Đàn: đã nối" + (set.sendOut ? "" : " (đang tắt gửi nốt)");
     if (s !== hudText) { $("hud").innerHTML = s; hudText = s; }
   }
 
@@ -1068,7 +1101,23 @@ kbd{font:12px/1 monospace;background:#12151d;border:1px solid var(--line);border
   }
   function updateOutUI() {
     $("bleBtn").hidden = !!outs.ble;
+    $("bleAll").hidden = !!outs.ble;
     $("bleOff").hidden = !outs.ble;
+    $("testOut").disabled = !(outs.ble || outs.midi);
+  }
+  // Chơi thử 4 nốt ra đàn để kiểm tra đường nối.
+  function testOut() {
+    if (!(outs.ble || outs.midi)) return;
+    [60, 64, 67, 72].forEach((m, i) => {
+      setTimeout(() => { echo.set(m, performance.now()); sendRaw([0x90, m, 80]); }, i * 350);
+      setTimeout(() => sendRaw([0x80, m, 0]), i * 350 + 300);
+    });
+  }
+  // Giữ màn hình sáng khi đang phát.
+  let wake = null;
+  function keepAwake(on) {
+    if (on && !wake && navigator.wakeLock) navigator.wakeLock.request("screen").then((w) => { wake = w; w.addEventListener("release", () => { wake = null; }); }).catch(() => {});
+    if (!on && wake) { wake.release().catch(() => {}); wake = null; }
   }
   function segInit(id, key, after) {
     const box = $(id);
@@ -1190,7 +1239,11 @@ kbd{font:12px/1 monospace;background:#12151d;border:1px solid var(--line);border
   volEl.addEventListener("input", () => { set.vol = +volEl.value; if (master) master.gain.value = set.vol; save(); });
   const latEl = $("latency"); latEl.value = set.latency; $("latVal").textContent = set.latency + " ms";
   latEl.addEventListener("input", () => { set.latency = +latEl.value; $("latVal").textContent = set.latency + " ms"; save(); });
-  $("bleBtn").onclick = () => ble.connect();
+  $("bleBtn").onclick = () => ble.connect(false);
+  $("bleAll").onclick = () => ble.connect(true);
+  $("testOut").onclick = testOut;
+  const mvEl = $("outMinVel"); mvEl.value = set.outMinVel; $("mvVal").textContent = set.outMinVel;
+  mvEl.addEventListener("input", () => { set.outMinVel = +mvEl.value; $("mvVal").textContent = set.outMinVel; save(); });
   $("bleOff").onclick = () => ble.disconnect();
   $("midiBtn").onclick = openMidi;
   $("midiOut").onchange = pickMidiOut;
