@@ -123,7 +123,7 @@ kbd{font:12px/1 monospace;background:#12151d;border:1px solid var(--line);border
     <div class="row"><div class="seg" id="practice"><button data-v="both">Cả hai</button><button data-v="R">Tay phải</button><button data-v="L">Tay trái</button></div></div>
     <div class="row"><label for="playOther">Máy chơi tay còn lại</label><input type="checkbox" id="playOther"></div>
     <div class="row"><label for="playPracticed">Máy chơi cả tay đang luyện (khi không bật chờ)</label><input type="checkbox" id="playPracticed"></div>
-    <p class="note">Màu cam là tay phải, màu xanh ngọc là tay trái.</p>
+    <p class="note">Kiểu "Thanh dài": màu cam là tay phải, màu xanh ngọc là tay trái. Kiểu "Phát sáng, hai màu tay": hồng tím là tay phải, xanh là tay trái.</p>
 
     <h3>Tách tay</h3>
     <div class="row"><div class="seg" id="handMode"><button data-v="auto">Tự động</button><button data-v="split">Theo điểm chia</button></div></div>
@@ -131,6 +131,7 @@ kbd{font:12px/1 monospace;background:#12151d;border:1px solid var(--line);border
     <div id="trackBox"></div>
 
     <h3>Hiển thị</h3>
+    <div class="row"><label>Kiểu nốt rơi</label><div class="seg" id="fx"><button data-v="glow">Phát sáng</button><button data-v="hands">Phát sáng, hai màu tay</button><button data-v="bars">Thanh dài</button></div></div>
     <div class="row"><label>Bàn phím</label><div class="seg" id="range"><button data-v="fit">Vừa bài</button><button data-v="full">Đủ 88 phím</button></div></div>
     <div class="row"><label>Tên nốt</label><div class="seg" id="names"><button data-v="off">Tắt</button><button data-v="en">C D E</button><button data-v="vi">Đô Rê Mi</button></div></div>
     <div class="row"><label for="zoom">Độ giãn nốt rơi</label><input type="range" id="zoom" min="0.5" max="2.5" step="0.1" class="wide"></div>
@@ -395,7 +396,7 @@ kbd{font:12px/1 monospace;background:#12151d;border:1px solid var(--line);border
   // ---------- Cài đặt lưu trên máy ----------
   const DEF = {
     practice: "both", playOther: true, playPracticed: true, handMode: "auto", split: 60,
-    range: "auto", names: "off", zoom: 1, vol: 0.8, internal: true, sendOut: true,
+    range: "auto", names: "off", fx: "glow", zoom: 1, vol: 0.8, internal: true, sendOut: true,
     latency: 0, echoSound: false, outMinVel: 25, speed: 1, wait: false, last: 0
   };
   let set = Object.assign({}, DEF);
@@ -781,6 +782,16 @@ kbd{font:12px/1 monospace;background:#12151d;border:1px solid var(--line);border
   function applyHands() {
     if (!S.song) return;
     S.splitMode = C.assignHands(S.song, set.handMode, set.split);
+    // Độ dài vẽ của kiểu phát sáng: gọn lại tới nốt kế tiếp cùng tay, để các ô không chồng lên nhau. Tiếng đàn không đổi.
+    const next = { R: [], L: [] };
+    for (let i = S.song.notes.length - 1; i >= 0; i--) {
+      const n = S.song.notes[i], q = next[n.hand];
+      let j = q.length - 1;
+      while (j >= 0 && q[j] <= n.t + 0.06) j--;
+      n.ve = Math.min(n.e, j >= 0 ? n.t + Math.max(0.09, (q[j] - n.t) * 0.85) : n.e);
+      q.push(n.t);
+      if (q.length > 24) q.shift();
+    }
     rebuildEvents();
     buildTrackBox();
   }
@@ -1021,22 +1032,86 @@ kbd{font:12px/1 monospace;background:#12151d;border:1px solid var(--line);border
     c.lineTo(x + r, y + h); c.quadraticCurveTo(x, y + h, x, y + h - r);
     c.lineTo(x, y + r); c.quadraticCurveTo(x, y, x + r, y); c.closePath();
   }
+  // ---------- Kiểu phát sáng ----------
+  const FX = {
+    R: ["#d3103c", "#ff3cc8", "#b684ff", "#d9ccff"], L: ["#00808c", "#22b4ff", "#7f9cff", "#cfe0ff"],
+    sparks: [], last: 0, clock: 0, sprite: {}
+  };
+  const fxOn = () => set.fx !== "bars";
+  const fxHand = (h) => (set.fx === "hands" && h === "L" ? "L" : "R");
+  // Kiểu phát sáng: khoảng 2,4 giây nhạc trên màn hình.
+  function pxPerSec() { return (fxOn() ? Math.max(150, H / 2.4) : 150) * set.zoom; }
+  function fxSprite(h) {
+    if (FX.sprite[h]) return FX.sprite[h];
+    const c = document.createElement("canvas"); c.width = c.height = 64;
+    const g = c.getContext("2d"), q = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+    q.addColorStop(0, "rgba(255,255,255,1)");
+    q.addColorStop(0.25, h === "L" ? "rgba(140,205,255,0.75)" : "rgba(200,165,255,0.75)");
+    q.addColorStop(1, h === "L" ? "rgba(40,120,255,0)" : "rgba(120,60,255,0)");
+    g.fillStyle = q; g.fillRect(0, 0, 64, 64);
+    return (FX.sprite[h] = c);
+  }
+  function fxFill(h) {
+    const g = rc.createLinearGradient(0, 0, 0, H), c = FX[h];
+    g.addColorStop(0, c[0]); g.addColorStop(0.5, c[1]); g.addColorStop(0.85, c[2]); g.addColorStop(1, c[3]);
+    return g;
+  }
+  function fxSparks(L, lit) {
+    const now = nowP(), dt = Math.min(0.05, Math.max(0, now - FX.clock)), adv = S.t - FX.last;
+    FX.clock = now;
+    if (S.playing && adv > 0 && adv < 0.25) {
+      const ns = S.song.notes;
+      for (let i = C.lowerBound(ns, FX.last); i < ns.length && ns[i].t < S.t; i++) {
+        const n = ns[i], k = L.keys[n.m];
+        if (!k || !S.visible[n.tr] || (set.practice !== "both" && n.hand !== set.practice)) continue;
+        for (let j = 0; j < 12 && FX.sparks.length < 260; j++) {
+          const life = 0.5 + Math.random() * 0.8;
+          FX.sparks.push({ x: k.x + Math.random() * k.w, y: H, vx: (Math.random() - 0.5) * 40, vy: -(0.12 + Math.random() * 0.3) * H, r: 1 + Math.random() * 2.2, life: life, a: life, h: fxHand(n.hand) });
+        }
+      }
+    }
+    FX.last = S.t;
+    rc.globalCompositeOperation = "lighter";
+    FX.sparks = FX.sparks.filter((p) => {
+      p.a -= dt; if (p.a <= 0) return false;
+      p.vx += (Math.random() - 0.5) * 240 * dt; p.vy *= 1 - 1.1 * dt;
+      p.x += p.vx * dt; p.y += p.vy * dt;
+      rc.globalAlpha = 0.85 * p.a / p.life;
+      const s = p.r * 3; rc.drawImage(fxSprite(p.h), p.x - s, p.y - s, s * 2, s * 2);
+      return true;
+    });
+    // vạch sáng ở mép bàn phím và quầng sáng trên phím đang bấm
+    rc.globalAlpha = 1;
+    const gh = Math.min(46, H * 0.14), g = rc.createLinearGradient(0, H - gh, 0, H);
+    g.addColorStop(0, "rgba(90,70,255,0)"); g.addColorStop(0.75, "rgba(110,90,255,0.28)"); g.addColorStop(1, "rgba(190,180,255,0.75)");
+    rc.fillStyle = g; rc.fillRect(0, H - gh, W, gh);
+    rc.fillStyle = "rgba(240,238,255,0.95)"; rc.fillRect(0, H - 2, W, 2);
+    for (const m in lit) {
+      const k = L.keys[m]; if (!k) continue;
+      const s = Math.max(30, L.ww * 1.9);
+      rc.drawImage(fxSprite(fxHand(lit[m])), k.x + k.w / 2 - s, H - s * 0.8, s * 2, s * 1.6);
+    }
+    rc.globalCompositeOperation = "source-over";
+  }
   function draw() {
     const L = S.layout;
     if (!L) return;
     const song = S.song;
     rc.setTransform(dpr, 0, 0, dpr, 0, 0);
     rc.clearRect(0, 0, W, H);
+    const fx = fxOn();
+    if (fx) { rc.fillStyle = "#020205"; rc.fillRect(0, 0, W, H); }
     // vạch ngăn quãng tám ở nốt C
-    rc.fillStyle = "rgba(255,255,255,0.04)";
+    rc.fillStyle = fx ? "rgba(255,255,255,0.13)" : "rgba(255,255,255,0.04)";
     for (let m = L.lo; m <= L.hi; m++) if (m % 12 === 0 && L.keys[m]) rc.fillRect(Math.round(L.keys[m].x), 0, 1, H);
     const lit = {};
     if (song) {
-      const pps = 150 * set.zoom;
+      const pps = pxPerSec();
+      const fill = fx ? { R: fxFill("R"), L: fxFill("L") } : null;
       const t = S.t;
       // vạch nhịp
       rc.fillStyle = "rgba(255,255,255,0.07)";
-      for (const b of song.bars) {
+      if (!fx) for (const b of song.bars) {
         const y = H - (b - t) * pps;
         if (y < -2) break;
         if (y <= H) rc.fillRect(0, Math.round(y), W, 1);
@@ -1053,21 +1128,32 @@ kbd{font:12px/1 monospace;background:#12151d;border:1px solid var(--line);border
         if (!S.visible[n.tr]) continue;
         const k = L.keys[n.m];
         if (!k) continue;
-        const yb = H - (n.t - t) * pps, yt = H - (n.e - t) * pps;
+        const ne = fx ? n.ve : n.e;
+        const yb = H - (n.t - t) * pps, yt = H - (ne - t) * pps;
         if (yb < 0) continue;
-        const active = n.t <= t && t < n.e;
+        const active = n.t <= t && t < (fx ? Math.max(ne, n.t + 0.12) : ne);
         if (active) lit[n.m] = n.hand;
         const dim = set.practice !== "both" && n.hand !== set.practice;
         const base = n.hand === "R" ? COL.R : COL.L;
         const pad = k.black ? 0.5 : 1.5;
         const x = k.x + pad, w = k.w - pad * 2;
         const h = Math.max(4, yb - yt - 1);
+        if (fx) {
+          const fh = fill[fxHand(n.hand)], rad = Math.min(7, w * 0.3);
+          rc.fillStyle = fh;
+          rc.globalAlpha = dim ? 0.06 : 0.22;
+          rr(rc, x - 3, yt - 3, w + 6, h + 6, rad + 3); rc.fill();
+          rc.globalAlpha = dim ? 0.3 : 1;
+          rr(rc, x, yt, w, h, rad); rc.fill();
+          if (active) { rc.fillStyle = "rgba(255,255,255,0.45)"; rc.fill(); }
+        } else {
         rc.globalAlpha = dim ? 0.38 : 1;
         rc.fillStyle = k.black ? (n.hand === "R" ? COL.Rd : COL.Ld) : base;
         rr(rc, x, yt, w, h, 4);
         rc.fill();
         if (active) { rc.fillStyle = "rgba(255,255,255,0.28)"; rc.fill(); }
         if (k.black) { rc.strokeStyle = base; rc.lineWidth = 1.5; rc.stroke(); }
+        }
         if (names !== "off" && w >= 16 && h >= 16) {
           rc.fillStyle = "#14110f";
           const label = C.noteName(n.m, names);
@@ -1075,10 +1161,13 @@ kbd{font:12px/1 monospace;background:#12151d;border:1px solid var(--line);border
         }
       }
       rc.globalAlpha = 1;
+      if (fx) fxSparks(L, lit);
+      else {
       // vạch sáng ở mép bàn phím
       const g = rc.createLinearGradient(0, H - 10, 0, H);
       g.addColorStop(0, "rgba(255,200,87,0)"); g.addColorStop(1, "rgba(255,200,87,0.35)");
       rc.fillStyle = g; rc.fillRect(0, H - 10, W, 10);
+      }
     }
     drawKeys(lit);
     drawHud();
@@ -1097,6 +1186,7 @@ kbd{font:12px/1 monospace;background:#12151d;border:1px solid var(--line);border
     const keyFill = (m, black) => {
       const w = S.wrong.get(m);
       if (w && now - w < 0.35) return COL.bad;
+      if (lit[m] && fxOn()) return fxHand(lit[m]) === "L" ? (black ? "#3f8fe0" : "#9fd2ff") : (black ? "#8a5cff" : "#c9b6ff");
       if (lit[m]) return lit[m] === "R" ? COL.R : COL.L;
       if (S.held.has(m)) return COL.user;
       return black ? "#17181d" : "#f3efe6";
@@ -1127,7 +1217,7 @@ kbd{font:12px/1 monospace;background:#12151d;border:1px solid var(--line);border
       kc.fillStyle = "rgba(255,255,255,0.12)"; kc.fillRect(k.x + 2, bh - 6, k.w - 4, 3);
       if (need.has(m)) { kc.globalAlpha = pulse; kc.strokeStyle = COL[S.evsHand(m)] || COL.R; kc.lineWidth = 2.5; rr(kc, k.x + 1, 1, k.w - 2, bh - 2, 3); kc.stroke(); kc.globalAlpha = 1; }
     }
-    kc.fillStyle = "rgba(255,200,87,0.6)"; kc.fillRect(0, 0, W, 2);
+    kc.fillStyle = fxOn() ? "rgba(225,220,255,0.95)" : "rgba(255,200,87,0.6)"; kc.fillRect(0, 0, W, 2);
   }
   // tay của nốt đang chờ (để tô viền đúng màu)
   S.evsHand = (m) => {
@@ -1340,6 +1430,7 @@ kbd{font:12px/1 monospace;background:#12151d;border:1px solid var(--line);border
   segInit("handMode", "handMode", applyHands);
   segInit("range", "range", layout);
   segInit("names", "names");
+  segInit("fx", "fx");
   checkInit("playOther", "playOther");
   checkInit("playPracticed", "playPracticed");
   checkInit("internal", "internal", () => { if (!set.internal) stopAllVoices(); });
@@ -1374,7 +1465,7 @@ kbd{font:12px/1 monospace;background:#12151d;border:1px solid var(--line);border
     const d = S.dragging; if (!d || d.id !== e.pointerId) return;
     const dy = e.clientY - d.y;
     if (!d.moved && Math.abs(dy) > 8) { d.moved = true; if (S.playing) pause(); }
-    if (d.moved && S.song) seek(d.t + dy / (150 * set.zoom));
+    if (d.moved && S.song) seek(d.t + dy / pxPerSec());
   });
   const endDrag = (e) => {
     const d = S.dragging; if (!d || d.id !== e.pointerId) return;
